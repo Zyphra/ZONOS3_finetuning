@@ -181,7 +181,7 @@ Draw mix and data options (`python finetune.py --help` lists everything):
 
 | Option | Default | Effect |
 |---|---|---|
-| `--p-embedding` / `--p-reference` | 0.9 / 0 | share of draws with the speaker row / the reference prefix of another clip |
+| `--p-embedding` / `--p-reference` | 0.9 / 0 | share of draws with the speaker row / the reference prefix of another clip; set both to 0 for a standalone single-voice checkpoint that needs no reference clip at inference |
 | `--embedding-other-clip` | 0 | share of speaker rows whose embedding comes from another clip of the speaker |
 | `--condition-dropout` | 0.2 | per condition row, replace the bucket by "unknown" |
 | `--reference-max-seconds` | 30 | longest reference prefix (the model accepts 60) |
@@ -190,6 +190,28 @@ Draw mix and data options (`python finetune.py --help` lists everything):
 | `--save-every` / `--resume` | 0 / off | full fine-tunes: a resumable training state (model, optimizer, loader position) every N steps and at the last step under the run directory; `--resume` continues from the latest one, for preemptible or time-limited jobs. A chained job (`sbatch --dependency=afterany:<id>`) with `--resume` exits at once when the run is already complete |
 | `--master-dtype` | auto | master weight and optimizer state dtype (`auto`: `fp32` for full fine-tunes, `bf16` for LoRA) |
 | `--gdn-backend` | auto | `fla` (Triton kernels) or the slow `torch` recurrence (tests) |
+
+### Reference-free single-voice fine-tuning (`--p-embedding 0`)
+
+By default (`--p-embedding 0.9`), a fine-tuned checkpoint still reads a speaker embedding at inference, which gives the
+highest peak similarity and preserves conditioning. Passing `--p-embedding 0 --p-reference 0` omits the speaker row
+during training (as in `ZONOS2_finetuning`) so the voice lives in the weights and inference needs no reference clip.
+On 13.2 h of one voice (Geralt, 600 steps, 24 held-out lines, Whisper-v3 WER, ReDimNet similarity x100):
+
+| recipe | inference | WER % | SIM vs ref | SIM vs GT |
+|---|---|---:|---:|---:|
+| release base | embedding | 1.45 | 68.4 | 60.6 |
+| release base | unconditioned | 0.73 | 17.9 | 19.8 |
+| rank-32 LoRA (`--p-embedding 0.9`) | embedding | 1.09 | 66.7 | 67.0 |
+| full fine-tune (`lr_scale 0.02`, `--p-embedding 0.9`) | embedding | 2.18 | 70.0 | 67.8 |
+| rank-32 LoRA (`--p-embedding 0`) | unconditioned | 1.45 | 61.7 | 64.1 |
+| `lora-all` (`--p-embedding 0`) | unconditioned | 1.09 | 60.0 | 66.0 |
+| full fine-tune (`lr_scale 0.02`, `--p-embedding 0`) | unconditioned | 1.09 | 62.4 | 66.7 |
+| full fine-tune (`lr_scale 0.05`, `--p-embedding 0`) | unconditioned | 1.09 | 63.1 | 66.5 |
+| real recordings (GT) | — | 1.09 | 73.2 | — |
+
+Keep `--p-embedding 0.9` for highest similarity (70.0 / 67.8) and conditioned serving; use `--p-embedding 0` when you
+want unconditioned inference with no reference audio (do not pass `--speaker-audio` to a `--p-embedding 0` checkpoint).
 
 ## Merge a LoRA adapter
 
@@ -215,8 +237,9 @@ python infer.py --model outputs/voice/merged --text "This checkpoint is ready fo
 python infer.py --backend reference --device cpu --model outputs/voice/merged --text "..." --output sample.wav
 ```
 
-A fine-tuned voice still needs a speaker: `--speaker-audio` (its MECT embedding by default, `--speaker-mode
-reference` for the raw prefix) or `--speaker-embedding emb.npy`. Without one the model speaks unconditioned.
+A fine-tuned voice trained with the default `--p-embedding 0.9` still needs a speaker: `--speaker-audio` (its MECT
+embedding by default, `--speaker-mode reference` for the raw prefix) or `--speaker-embedding emb.npy`. A single-voice
+checkpoint trained with `--p-embedding 0` speaks the target voice unconditioned when you omit those flags.
 
 To serve the checkpoint with the ZONOS3-Mini servers and the Zonos Voice Studio:
 
